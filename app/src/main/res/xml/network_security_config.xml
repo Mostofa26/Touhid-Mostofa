@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Permits local HTTP communication with ESP32 devices on the user's Wi-Fi LAN; Firebase uses HTTPS -->
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

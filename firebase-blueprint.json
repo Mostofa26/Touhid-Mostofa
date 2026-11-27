@@ -1,0 +1,161 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated MomCare Reminder user account and preferences",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owner" },
+        "fullName": { "type": "string", "description": "Mother or patient full name" },
+        "email": { "type": "string", "description": "Account email address" },
+        "phoneNumber": { "type": "string", "description": "Contact phone number" },
+        "emergencyContact": { "type": "string", "description": "Optional emergency phone or name" },
+        "preferredLanguage": { "type": "string", "enum": ["bn", "en"] },
+        "notificationsEnabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update" }
+      },
+      "required": ["userId", "fullName", "email", "phoneNumber", "preferredLanguage", "notificationsEnabled", "createdAt", "updatedAt"]
+    },
+    "MedicineSchedule": {
+      "title": "MedicineSchedule",
+      "description": "One of the three ESP32-compatible daily medicine schedule slots (slot 1, 2, or 3)",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "slotNumber": { "type": "integer", "description": "1, 2, or 3 matching MomCare_Reminder-1.ino" },
+        "medicineName": { "type": "string" },
+        "hour": { "type": "integer", "description": "0..23" },
+        "minute": { "type": "integer", "description": "0..59" },
+        "instructions": { "type": "string" },
+        "active": { "type": "boolean" },
+        "syncStatus": { "type": "string", "enum": ["PENDING_SYNC", "SYNCED", "SYNC_FAILED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "slotNumber", "medicineName", "hour", "minute", "instructions", "active", "syncStatus", "createdAt", "updatedAt"]
+    },
+    "AncProfile": {
+      "title": "AncProfile",
+      "description": "Antenatal care schedule synchronized with ESP32 ANC visit date (09:00 AM today/tomorrow alerts)",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "lmpTimestampMs": { "type": "integer", "description": "LMP / pregnancy start epoch milliseconds (0 if unset)" },
+        "eddTimestampMs": { "type": "integer", "description": "Calculated expected delivery date epoch milliseconds" },
+        "ancDay": { "type": "integer", "description": "1..31 matching ESP32 ancDay" },
+        "ancMonth": { "type": "integer", "description": "1..12 matching ESP32 ancMonth" },
+        "ancYear": { "type": "integer", "description": "2026..2060 matching ESP32 ancYear" },
+        "reminderHour": { "type": "integer", "description": "Hardware reminder hour (9)" },
+        "reminderMinute": { "type": "integer", "description": "Hardware reminder minute (0)" },
+        "notes": { "type": "string" },
+        "syncStatus": { "type": "string", "enum": ["PENDING_SYNC", "SYNCED", "SYNC_FAILED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "lmpTimestampMs", "eddTimestampMs", "ancDay", "ancMonth", "ancYear", "reminderHour", "reminderMinute", "notes", "syncStatus", "createdAt", "updatedAt"]
+    },
+    "MedicineHistoryEvent": {
+      "title": "MedicineHistoryEvent",
+      "description": "Recorded medicine intake or missed/pending event",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "scheduleId": { "type": "string" },
+        "slotNumber": { "type": "integer" },
+        "medicineName": { "type": "string" },
+        "scheduledDateKey": { "type": "string", "description": "YYYY-MM-DD" },
+        "scheduledHour": { "type": "integer" },
+        "scheduledMinute": { "type": "integer" },
+        "status": { "type": "string", "enum": ["TAKEN", "MISSED", "PENDING", "REMINDER_ACTIVE"] },
+        "confirmationSource": { "type": "string", "enum": ["MOBILE_APP", "ESP32_OK_BUTTON", "TIMEOUT_AUTO", "NONE"] },
+        "completedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "scheduleId", "slotNumber", "medicineName", "scheduledDateKey", "scheduledHour", "scheduledMinute", "status", "confirmationSource", "completedAtMs", "createdAt", "updatedAt"]
+    },
+    "Esp32Device": {
+      "title": "Esp32Device",
+      "description": "Paired MomCare Reminder ESP32 hardware unit",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "deviceName": { "type": "string" },
+        "hardwareId": { "type": "string" },
+        "localIpAddress": { "type": "string" },
+        "pairingCode": { "type": "string" },
+        "connectionStatus": { "type": "string", "enum": ["CONNECTED", "DISCONNECTED"] },
+        "rtcStatus": { "type": "string", "enum": ["OK", "LOST_POWER", "UNKNOWN"] },
+        "deviceTimeText": { "type": "string" },
+        "syncStatus": { "type": "string", "enum": ["SYNCED", "PENDING", "FAILED"] },
+        "lastEventText": { "type": "string" },
+        "lastSeenMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "deviceName", "hardwareId", "localIpAddress", "pairingCode", "connectionStatus", "rtcStatus", "deviceTimeText", "syncStatus", "lastEventText", "lastSeenMs", "createdAt", "updatedAt"]
+    },
+    "AppNotification": {
+      "title": "AppNotification",
+      "description": "Real-time notification event for medicine, ANC, device, or sync status",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "category": { "type": "string", "enum": ["MEDICINE_REMINDER", "UPCOMING_MEDICINE", "MISSED_MEDICINE", "ANC_TODAY", "ANC_TOMORROW", "DEVICE_DISCONNECTED", "DEVICE_RECONNECTED", "SYNC_SUCCESS", "SYNC_FAILED"] },
+        "title": { "type": "string" },
+        "body": { "type": "string" },
+        "eventKey": { "type": "string" },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "category", "title", "body", "eventKey", "read", "createdAt", "updatedAt"]
+    },
+    "SyncLog": {
+      "title": "SyncLog",
+      "description": "Synchronization audit log between App, Firebase, and ESP32",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "deviceId": { "type": "string" },
+        "direction": { "type": "string", "enum": ["APP_TO_ESP32", "ESP32_TO_APP", "APP_TO_FIREBASE"] },
+        "status": { "type": "string", "enum": ["SUCCESS", "FAILED", "QUEUED"] },
+        "summary": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "deviceId", "direction", "status", "summary", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User profile and notification/language preferences"
+    },
+    "/users/{userId}/medicineSchedules/{scheduleId}": {
+      "schema": { "$ref": "#/entities/MedicineSchedule" },
+      "description": "Up to 3 daily medicine schedules matching ESP32 hardware slots 1..3"
+    },
+    "/users/{userId}/ancProfiles/{profileId}": {
+      "schema": { "$ref": "#/entities/AncProfile" },
+      "description": "User's ANC profile and next ANC reminder date"
+    },
+    "/users/{userId}/medicineHistory/{eventId}": {
+      "schema": { "$ref": "#/entities/MedicineHistoryEvent" },
+      "description": "Medicine completion and missed history records"
+    },
+    "/users/{userId}/devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/Esp32Device" },
+      "description": "Paired ESP32 MomCare hardware device records"
+    },
+    "/users/{userId}/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/AppNotification" },
+      "description": "User notification inbox"
+    },
+    "/users/{userId}/syncLogs/{logId}": {
+      "schema": { "$ref": "#/entities/SyncLog" },
+      "description": "Synchronization status and history logs"
+    }
+  }
+}

@@ -1,0 +1,366 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- GLOBAL HELPERS ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // --- VALIDATION BLUEPRINTS ---
+
+    function isValidUserProfile(data) {
+      return data.userId is string &&
+             data.userId == request.auth.uid &&
+             data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 80 &&
+             data.email is string && data.email.size() <= 120 &&
+             data.phoneNumber is string && data.phoneNumber.size() <= 30 &&
+             (!('emergencyContact' in data) || (data.emergencyContact is string && data.emergencyContact.size() <= 60)) &&
+             data.preferredLanguage in ['bn', 'en'] &&
+             data.notificationsEnabled is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidMedicineSchedule(data) {
+      return data.userId is string &&
+             data.userId == request.auth.uid &&
+             data.slotNumber is int && data.slotNumber >= 1 && data.slotNumber <= 3 &&
+             data.medicineName is string && data.medicineName.size() >= 1 && data.medicineName.size() <= 80 &&
+             data.hour is int && data.hour >= 0 && data.hour <= 23 &&
+             data.minute is int && data.minute >= 0 && data.minute <= 59 &&
+             data.instructions is string && data.instructions.size() <= 200 &&
+             data.active is bool &&
+             data.syncStatus in ['PENDING_SYNC', 'SYNCED', 'SYNC_FAILED'] &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidAncProfile(data) {
+      return data.userId is string &&
+             data.userId == request.auth.uid &&
+             data.lmpTimestampMs is int && data.lmpTimestampMs >= 0 &&
+             data.eddTimestampMs is int && data.eddTimestampMs >= 0 &&
+             data.ancDay is int && data.ancDay >= 1 && data.ancDay <= 31 &&
+             data.ancMonth is int && data.ancMonth >= 1 && data.ancMonth <= 12 &&
+             data.ancYear is int && data.ancYear >= 2026 && data.ancYear <= 2060 &&
+             data.reminderHour is int && data.reminderHour >= 0 && data.reminderHour <= 23 &&
+             data.reminderMinute is int && data.reminderMinute >= 0 && data.reminderMinute <= 59 &&
+             data.notes is string && data.notes.size() <= 300 &&
+             data.syncStatus in ['PENDING_SYNC', 'SYNCED', 'SYNC_FAILED'] &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidMedicineHistory(data) {
+      return data.userId is string &&
+             data.userId == request.auth.uid &&
+             data.scheduleId is string && data.scheduleId in ['slot_1', 'slot_2', 'slot_3'] &&
+             data.slotNumber is int && data.slotNumber >= 1 && data.slotNumber <= 3 &&
+             data.medicineName is string && data.medicineName.size() >= 1 && data.medicineName.size() <= 80 &&
+             data.scheduledDateKey is string && data.scheduledDateKey.size() == 10 &&
+             data.scheduledHour is int && data.scheduledHour >= 0 && data.scheduledHour <= 23 &&
+             data.scheduledMinute is int && data.scheduledMinute >= 0 && data.scheduledMinute <= 59 &&
+             data.status in ['TAKEN', 'MISSED', 'PENDING', 'REMINDER_ACTIVE'] &&
+             data.confirmationSource in ['MOBILE_APP', 'ESP32_OK_BUTTON', 'TIMEOUT_AUTO', 'NONE'] &&
+             data.completedAtMs is int && data.completedAtMs >= 0 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidDevice(data) {
+      return data.userId is string &&
+             data.userId == request.auth.uid &&
+             data.deviceName is string && data.deviceName.size() >= 1 && data.deviceName.size() <= 60 &&
+             data.hardwareId is string && data.hardwareId.size() >= 3 && data.hardwareId.size() <= 64 &&
+             data.localIpAddress is string && data.localIpAddress.size() <= 45 &&
+             data.pairingCode is string && data.pairingCode.size() >= 4 && data.pairingCode.size() <= 32 &&
+             data.connectionStatus in ['CONNECTED', 'DISCONNECTED'] &&
+             data.rtcStatus in ['OK', 'LOST_POWER', 'UNKNOWN'] &&
+             data.deviceTimeText is string && data.deviceTimeText.size() <= 40 &&
+             data.syncStatus in ['SYNCED', 'PENDING', 'FAILED'] &&
+             data.lastEventText is string && data.lastEventText.size() <= 120 &&
+             data.lastSeenMs is int && data.lastSeenMs >= 0 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidNotification(data) {
+      return data.userId is string &&
+             data.userId == request.auth.uid &&
+             data.category in [
+               'MEDICINE_REMINDER', 'UPCOMING_MEDICINE', 'MISSED_MEDICINE',
+               'ANC_TODAY', 'ANC_TOMORROW',
+               'DEVICE_DISCONNECTED', 'DEVICE_RECONNECTED',
+               'SYNC_SUCCESS', 'SYNC_FAILED'
+             ] &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 100 &&
+             data.body is string && data.body.size() >= 1 && data.body.size() <= 300 &&
+             data.eventKey is string && data.eventKey.size() >= 1 && data.eventKey.size() <= 80 &&
+             data.read is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidSyncLog(data) {
+      return data.userId is string &&
+             data.userId == request.auth.uid &&
+             data.deviceId is string && data.deviceId.size() >= 1 && data.deviceId.size() <= 64 &&
+             data.direction in ['APP_TO_ESP32', 'ESP32_TO_APP', 'APP_TO_FIREBASE'] &&
+             data.status in ['SUCCESS', 'FAILED', 'QUEUED'] &&
+             data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 200 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // --- COLLECTION RULES ---
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'fullName', 'email', 'phoneNumber',
+                         'preferredLanguage', 'notificationsEnabled',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'fullName', 'email', 'phoneNumber',
+                         'emergencyContact', 'preferredLanguage', 'notificationsEnabled',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidUserProfile(incoming());
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'fullName', 'email', 'phoneNumber', 'emergencyContact',
+                         'preferredLanguage', 'notificationsEnabled', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      // 1. Medicine Schedules (strictly slots 1, 2, 3)
+      match /medicineSchedules/{scheduleId} {
+        allow get: if isOwner(userId) && isValidId(scheduleId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         scheduleId in ['slot_1', 'slot_2', 'slot_3'] &&
+                         incoming().keys().hasAll([
+                           'userId', 'slotNumber', 'medicineName', 'hour', 'minute',
+                           'instructions', 'active', 'syncStatus', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'slotNumber', 'medicineName', 'hour', 'minute',
+                           'instructions', 'active', 'syncStatus', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidMedicineSchedule(incoming()) &&
+                         (
+                           (scheduleId == 'slot_1' && incoming().slotNumber == 1) ||
+                           (scheduleId == 'slot_2' && incoming().slotNumber == 2) ||
+                           (scheduleId == 'slot_3' && incoming().slotNumber == 3)
+                         );
+
+        allow update: if isOwner(userId) &&
+                         scheduleId in ['slot_1', 'slot_2', 'slot_3'] &&
+                         isValidMedicineSchedule(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().slotNumber == existing().slotNumber &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'medicineName', 'hour', 'minute', 'instructions',
+                           'active', 'syncStatus', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(scheduleId);
+      }
+
+      // 2. ANC Profiles
+      match /ancProfiles/{profileId} {
+        allow get: if isOwner(userId) && isValidId(profileId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(profileId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'lmpTimestampMs', 'eddTimestampMs',
+                           'ancDay', 'ancMonth', 'ancYear',
+                           'reminderHour', 'reminderMinute', 'notes',
+                           'syncStatus', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'lmpTimestampMs', 'eddTimestampMs',
+                           'ancDay', 'ancMonth', 'ancYear',
+                           'reminderHour', 'reminderMinute', 'notes',
+                           'syncStatus', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidAncProfile(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(profileId) &&
+                         isValidAncProfile(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'lmpTimestampMs', 'eddTimestampMs',
+                           'ancDay', 'ancMonth', 'ancYear',
+                           'reminderHour', 'reminderMinute', 'notes',
+                           'syncStatus', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(profileId);
+      }
+
+      // 3. Medicine History Events
+      match /medicineHistory/{eventId} {
+        allow get: if isOwner(userId) && isValidId(eventId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(eventId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'scheduleId', 'slotNumber', 'medicineName',
+                           'scheduledDateKey', 'scheduledHour', 'scheduledMinute',
+                           'status', 'confirmationSource', 'completedAtMs',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'scheduleId', 'slotNumber', 'medicineName',
+                           'scheduledDateKey', 'scheduledHour', 'scheduledMinute',
+                           'status', 'confirmationSource', 'completedAtMs',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidMedicineHistory(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(eventId) &&
+                         isValidMedicineHistory(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().scheduleId == existing().scheduleId &&
+                         incoming().slotNumber == existing().slotNumber &&
+                         incoming().scheduledDateKey == existing().scheduledDateKey &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'medicineName', 'scheduledHour', 'scheduledMinute',
+                           'status', 'confirmationSource', 'completedAtMs', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(eventId);
+      }
+
+      // 4. Paired ESP32 Devices
+      match /devices/{deviceId} {
+        allow get: if isOwner(userId) && isValidId(deviceId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(deviceId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'deviceName', 'hardwareId', 'localIpAddress',
+                           'pairingCode', 'connectionStatus', 'rtcStatus',
+                           'deviceTimeText', 'syncStatus', 'lastEventText',
+                           'lastSeenMs', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'deviceName', 'hardwareId', 'localIpAddress',
+                           'pairingCode', 'connectionStatus', 'rtcStatus',
+                           'deviceTimeText', 'syncStatus', 'lastEventText',
+                           'lastSeenMs', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidDevice(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(deviceId) &&
+                         isValidDevice(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().hardwareId == existing().hardwareId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'deviceName', 'localIpAddress', 'pairingCode',
+                           'connectionStatus', 'rtcStatus', 'deviceTimeText',
+                           'syncStatus', 'lastEventText', 'lastSeenMs', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(deviceId);
+      }
+
+      // 5. Notifications
+      match /notifications/{notificationId} {
+        allow get: if isOwner(userId) && isValidId(notificationId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(notificationId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'category', 'title', 'body',
+                           'eventKey', 'read', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'category', 'title', 'body',
+                           'eventKey', 'read', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidNotification(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(notificationId) &&
+                         isValidNotification(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().eventKey == existing().eventKey &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'read', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(notificationId);
+      }
+
+      // 6. Sync Logs
+      match /syncLogs/{logId} {
+        allow get: if isOwner(userId) && isValidId(logId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(logId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'deviceId', 'direction', 'status',
+                           'summary', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'deviceId', 'direction', 'status',
+                           'summary', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidSyncLog(incoming());
+
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(logId);
+      }
+    }
+  }
+}

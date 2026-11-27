@@ -1,0 +1,1490 @@
+#include <Wire.h>
+#include <RTClib.h>
+#include <Preferences.h>
+#include <hd44780.h>
+#include <hd44780ioClass/hd44780_I2Cexp.h>
+
+
+// ======================================================
+// 1. HARDWARE PIN CONFIGURATION
+// ======================================================
+
+#define SDA_PIN       21
+#define SCL_PIN       22
+
+#define MODE_BUTTON   32
+#define UP_BUTTON     33
+#define OK_BUTTON     14
+
+#define BUZZER_PIN    25
+#define LED_PIN       27
+#define VOICE_PIN     13
+
+
+// ======================================================
+// 2. SYSTEM CONFIGURATION
+// ======================================================
+
+// Alarm duration: 2 minutes
+const unsigned long ALARM_DURATION = 120000;
+
+// Voice playback interval: 8 seconds
+const unsigned long VOICE_INTERVAL = 8000;
+
+// Button debounce time
+const unsigned long DEBOUNCE_DELAY = 40;
+
+// Enable or disable voice for medicine reminders
+const bool VOICE_FOR_MEDICINE = false;
+
+
+// ======================================================
+// 3. CREATE HARDWARE OBJECTS
+// ======================================================
+
+hd44780_I2Cexp lcd;
+RTC_DS3231 rtc;
+Preferences preferences;
+
+
+// ======================================================
+// 4. DEFAULT MEDICINE AND ANC SCHEDULE
+// ======================================================
+
+// Three daily medicine schedules
+uint8_t medicineHour[3] = {8, 14, 20};
+uint8_t medicineMinute[3] = {0, 0, 0};
+
+// Default ANC visit date: 01 December 2026
+uint8_t ancDay = 1;
+uint8_t ancMonth = 12;
+uint16_t ancYear = 2026;
+
+
+// ======================================================
+// 5. BUTTON VARIABLES
+// ======================================================
+
+const uint8_t buttonPins[3] = {
+  MODE_BUTTON,
+  UP_BUTTON,
+  OK_BUTTON
+};
+
+bool rawButtonState[3] = {HIGH, HIGH, HIGH};
+bool stableButtonState[3] = {HIGH, HIGH, HIGH};
+
+bool buttonPressed[3] = {false, false, false};
+
+unsigned long buttonChangedTime[3] = {0, 0, 0};
+
+
+// ======================================================
+// 6. ALARM VARIABLES
+// ======================================================
+
+enum AlarmType {
+  NO_ALARM = -1,
+  MEDICINE_1 = 0,
+  MEDICINE_2 = 1,
+  MEDICINE_3 = 2,
+  ANC_TODAY = 3,
+  ANC_TOMORROW = 4
+};
+
+AlarmType activeAlarm = NO_ALARM;
+
+// Store multiple pending alarms
+bool pendingAlarms[5] = {
+  false, false, false, false, false
+};
+
+unsigned long alarmStartTime = 0;
+
+uint32_t lastCheckedMinute = UINT32_MAX;
+
+
+// ======================================================
+// 7. VOICE PLAYBACK VARIABLES
+// ======================================================
+
+unsigned long lastVoiceTime = 0;
+unsigned long voicePulseStartTime = 0;
+
+bool voicePulseActive = false;
+
+
+// ======================================================
+// 8. DISPLAY VARIABLES
+// ======================================================
+
+unsigned long lastDisplayUpdate = 0;
+
+uint32_t lastSerialSecond = UINT32_MAX;
+
+bool refreshDisplay = true;
+
+
+// ======================================================
+// 9. SETTINGS MENU VARIABLES
+// ======================================================
+
+enum MenuType {
+  HOME_SCREEN = 0,
+  SET_CLOCK_TIME = 1,
+  SET_CLOCK_DATE = 2,
+  SET_MEDICINE_1 = 3,
+  SET_MEDICINE_2 = 4,
+  SET_MEDICINE_3 = 5,
+  SET_ANC_DATE = 6
+};
+
+int currentMenu = HOME_SCREEN;
+int currentField = 0;
+int totalFields = 0;
+
+int editingValues[3];
+
+const char* menuTitles[] = {
+  "Home",
+  "Set Clock Time",
+  "Set Clock Date",
+  "Medicine 1 Time",
+  "Medicine 2 Time",
+  "Medicine 3 Time",
+  "ANC Visit Date"
+};
+
+
+// ======================================================
+// 10. DATE AND TIME FORMATTING
+// ======================================================
+
+// Convert single digit into two digits.
+// Example: 8 becomes "08".
+
+String twoDigits(int number) {
+
+  if (number < 10) {
+    return "0" + String(number);
+  }
+
+  return String(number);
+}
+
+
+// Format hour and minute as HH:MM
+
+String formatTime(int hour, int minute) {
+
+  return twoDigits(hour) + ":" + twoDigits(minute);
+}
+
+
+// Format date as DD/MM/YYYY
+
+String formatDate(int day, int month, int year) {
+
+  return twoDigits(day) + "/" +
+         twoDigits(month) + "/" +
+         String(year);
+}
+
+
+// ======================================================
+// 11. DATE VALIDATION
+// ======================================================
+
+// Check whether a year is a leap year.
+
+bool isLeapYear(int year) {
+
+  if (year % 400 == 0) {
+    return true;
+  }
+
+  if (year % 100 == 0) {
+    return false;
+  }
+
+  return year % 4 == 0;
+}
+
+
+// Return the number of days in a month.
+
+int getDaysInMonth(int year, int month) {
+
+  const int monthDays[] = {
+    31, 28, 31, 30, 31, 30,
+    31, 31, 30, 31, 30, 31
+  };
+
+  if (month < 1 || month > 12) {
+    return 31;
+  }
+
+  if (month == 2 && isLeapYear(year)) {
+    return 29;
+  }
+
+  return monthDays[month - 1];
+}
+
+
+// ======================================================
+// 12. LCD DISPLAY HELPER
+// ======================================================
+
+// Print exactly 20 characters on one LCD row.
+// Extra spaces remove previously displayed text.
+
+void printLCDLine(int row, String text) {
+
+  while (text.length() < 20) {
+    text += " ";
+  }
+
+  if (text.length() > 20) {
+    text = text.substring(0, 20);
+  }
+
+  lcd.setCursor(0, row);
+  lcd.print(text);
+}
+
+
+// ======================================================
+// 13. READ BUTTONS WITH DEBOUNCING
+// ======================================================
+
+void readButtons() {
+
+  unsigned long currentMillis = millis();
+
+  for (int i = 0; i < 3; i++) {
+
+    buttonPressed[i] = false;
+
+    bool currentState = digitalRead(buttonPins[i]);
+
+    // Detect a change in button state
+    if (currentState != rawButtonState[i]) {
+
+      rawButtonState[i] = currentState;
+      buttonChangedTime[i] = currentMillis;
+    }
+
+    // Confirm stable button state
+    if (currentState != stableButtonState[i] &&
+        currentMillis - buttonChangedTime[i] >= DEBOUNCE_DELAY) {
+
+      stableButtonState[i] = currentState;
+
+      // Buttons are active LOW
+      if (currentState == LOW) {
+        buttonPressed[i] = true;
+      }
+    }
+  }
+}
+
+
+// ======================================================
+// 14. LOAD SETTINGS FROM FLASH MEMORY
+// ======================================================
+
+void loadSettings() {
+
+  if (!preferences.begin("momcare", true)) {
+
+    Serial.println("Using default settings");
+    return;
+  }
+
+  // Load medicine hours
+  if (preferences.getBytesLength("medH") == 3) {
+
+    preferences.getBytes(
+      "medH",
+      medicineHour,
+      3
+    );
+  }
+
+  // Load medicine minutes
+  if (preferences.getBytesLength("medM") == 3) {
+
+    preferences.getBytes(
+      "medM",
+      medicineMinute,
+      3
+    );
+  }
+
+  // Load ANC date
+  ancDay = preferences.getUChar("ancD", ancDay);
+
+  ancMonth = preferences.getUChar("ancMo", ancMonth);
+
+  ancYear = preferences.getUShort("ancY", ancYear);
+
+  preferences.end();
+
+
+  // Validate medicine schedules
+  for (int i = 0; i < 3; i++) {
+
+    if (medicineHour[i] > 23 ||
+        medicineMinute[i] > 59) {
+
+      medicineHour[i] = 8 + (6 * i);
+      medicineMinute[i] = 0;
+    }
+  }
+
+
+  // Validate ANC date
+  if (ancYear < 2026 ||
+      ancYear > 2060 ||
+      ancMonth < 1 ||
+      ancMonth > 12 ||
+      ancDay < 1 ||
+      ancDay > getDaysInMonth(ancYear, ancMonth)) {
+
+    ancDay = 1;
+    ancMonth = 12;
+    ancYear = 2026;
+  }
+
+  Serial.println("Saved settings loaded");
+}
+
+
+// ======================================================
+// 15. SAVE SETTINGS TO FLASH MEMORY
+// ======================================================
+
+bool saveSettings() {
+
+  if (!preferences.begin("momcare", false)) {
+
+    Serial.println("Unable to open flash storage");
+    return false;
+  }
+
+  bool success = true;
+
+  success &= preferences.putBytes(
+    "medH", medicineHour, 3
+  ) == 3;
+
+  success &= preferences.putBytes(
+    "medM", medicineMinute, 3
+  ) == 3;
+
+  success &= preferences.putUChar(
+    "ancD", ancDay
+  ) == 1;
+
+  success &= preferences.putUChar(
+    "ancMo", ancMonth
+  ) == 1;
+
+  success &= preferences.putUShort(
+    "ancY", ancYear
+  ) == 2;
+
+  preferences.end();
+
+  if (success) {
+    Serial.println("Settings saved successfully");
+  } else {
+    Serial.println("Failed to save settings");
+  }
+
+  return success;
+}
+
+
+// ======================================================
+// 16. FIND THE NEXT MEDICINE TIME
+// ======================================================
+
+String getNextMedicineTime(DateTime now) {
+
+  int currentTime = now.hour() * 60 + now.minute();
+
+  int shortestDifference = 1441;
+  int nextMedicineIndex = 0;
+
+  for (int i = 0; i < 3; i++) {
+
+    int scheduledTime =
+      medicineHour[i] * 60 + medicineMinute[i];
+
+    int difference =
+      (scheduledTime - currentTime + 1440) % 1440;
+
+    // Current minute is handled by the alarm system.
+    if (difference == 0) {
+      difference = 1440;
+    }
+
+    if (difference < shortestDifference) {
+
+      shortestDifference = difference;
+      nextMedicineIndex = i;
+    }
+  }
+
+  return "Next Med: " +
+         formatTime(
+           medicineHour[nextMedicineIndex],
+           medicineMinute[nextMedicineIndex]
+         );
+}
+
+
+// ======================================================
+// 17. HOME SCREEN
+// ======================================================
+
+void displayHomeScreen(DateTime now) {
+
+  String currentTime =
+    formatTime(now.hour(), now.minute()) +
+    ":" + twoDigits(now.second());
+
+  String currentDate =
+    formatDate(
+      now.day(),
+      now.month(),
+      now.year()
+    );
+
+  String ancDate =
+    formatDate(ancDay, ancMonth, ancYear);
+
+
+  // LCD Row 1: Project name
+  printLCDLine(0, "  MomCare Reminder");
+
+  // LCD Row 2: Current date and time
+  printLCDLine(1, currentTime + " " + currentDate);
+
+  // LCD Row 3: Next medicine schedule
+  printLCDLine(2, getNextMedicineTime(now));
+
+  // LCD Row 4: ANC visit date
+  printLCDLine(3, "ANC: " + ancDate);
+}
+
+
+// ======================================================
+// 18. SERIAL MONITOR OUTPUT
+// ======================================================
+
+void displaySerialMonitor(DateTime now) {
+
+  // Print only once per second
+  if (now.unixtime() == lastSerialSecond) {
+    return;
+  }
+
+  lastSerialSecond = now.unixtime();
+
+  Serial.println("--------------------------------");
+
+  Serial.print("Date: ");
+
+  Serial.println(
+    formatDate(now.day(), now.month(), now.year())
+  );
+
+  Serial.print("Time: ");
+
+  Serial.println(
+    formatTime(now.hour(), now.minute()) +
+    ":" + twoDigits(now.second())
+  );
+
+  Serial.println(getNextMedicineTime(now));
+
+  Serial.print("ANC Date: ");
+
+  Serial.println(
+    formatDate(ancDay, ancMonth, ancYear)
+  );
+}
+
+
+// ======================================================
+// 19. ISD1820 VOICE PLAYBACK
+// ======================================================
+
+// Send a rising-edge pulse to the PLAYE pin.
+
+void startVoicePlayback() {
+
+  digitalWrite(VOICE_PIN, HIGH);
+
+  voicePulseActive = true;
+
+  voicePulseStartTime = millis();
+  lastVoiceTime = millis();
+
+  Serial.println("Voice playback triggered");
+}
+
+
+// Finish the 100ms pulse without blocking the system.
+
+void updateVoicePlayback() {
+
+  if (voicePulseActive) {
+
+    if (millis() - voicePulseStartTime >= 100) {
+
+      digitalWrite(VOICE_PIN, LOW);
+
+      voicePulseActive = false;
+    }
+  }
+}
+
+
+// ======================================================
+// 20. CHECK MEDICINE AND ANC SCHEDULE
+// ======================================================
+
+void checkScheduledAlarms(DateTime now) {
+
+  uint32_t currentMinute = now.unixtime() / 60;
+
+  // Check schedules only once per minute
+  if (currentMinute == lastCheckedMinute) {
+    return;
+  }
+
+  lastCheckedMinute = currentMinute;
+
+
+  // --------------------------------------------------
+  // Check the three medicine schedules
+  // --------------------------------------------------
+
+  for (int i = 0; i < 3; i++) {
+
+    if (now.hour() == medicineHour[i] &&
+        now.minute() == medicineMinute[i]) {
+
+      pendingAlarms[i] = true;
+
+      Serial.print("Medicine reminder scheduled: ");
+      Serial.println(i + 1);
+    }
+  }
+
+
+  // --------------------------------------------------
+  // Check ANC reminder at 09:00 AM
+  // --------------------------------------------------
+
+  if (now.hour() == 9 && now.minute() == 0) {
+
+    DateTime ancDate(
+      ancYear,
+      ancMonth,
+      ancDay,
+      0, 0, 0
+    );
+
+    int32_t scheduledDay =
+      ancDate.unixtime() / 86400;
+
+    int32_t currentDay =
+      now.unixtime() / 86400;
+
+    int32_t remainingDays =
+      scheduledDay - currentDay;
+
+
+    // ANC visit is today
+    if (remainingDays == 0) {
+
+      pendingAlarms[ANC_TODAY] = true;
+
+      Serial.println("ANC visit is today");
+    }
+
+    // ANC visit is tomorrow
+    else if (remainingDays == 1) {
+
+      pendingAlarms[ANC_TOMORROW] = true;
+
+      Serial.println("ANC visit is tomorrow");
+    }
+  }
+}
+
+
+// ======================================================
+// 21. CHECK FOR PENDING ALARMS
+// ======================================================
+
+bool hasPendingAlarm() {
+
+  for (int i = 0; i < 5; i++) {
+
+    if (pendingAlarms[i]) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+
+// ======================================================
+// 22. START THE NEXT ALARM
+// ======================================================
+
+void startNextAlarm() {
+
+  if (activeAlarm != NO_ALARM) {
+    return;
+  }
+
+
+  // Select the next pending alarm
+  for (int i = 0; i < 5; i++) {
+
+    if (pendingAlarms[i]) {
+
+      activeAlarm = (AlarmType)i;
+
+      pendingAlarms[i] = false;
+
+      break;
+    }
+  }
+
+  if (activeAlarm == NO_ALARM) {
+    return;
+  }
+
+
+  alarmStartTime = millis();
+
+  String alarmMessage;
+  String alarmDetails;
+
+
+  // --------------------------------------------------
+  // Medicine alarm
+  // --------------------------------------------------
+
+  if (activeAlarm >= MEDICINE_1 &&
+      activeAlarm <= MEDICINE_3) {
+
+    int medicineIndex = (int)activeAlarm;
+
+    alarmMessage = "TAKE MEDICINE NOW";
+
+    alarmDetails =
+      "Dose " + String(medicineIndex + 1) + " " +
+      formatTime(
+        medicineHour[medicineIndex],
+        medicineMinute[medicineIndex]
+      );
+  }
+
+
+  // --------------------------------------------------
+  // ANC visit today
+  // --------------------------------------------------
+
+  else if (activeAlarm == ANC_TODAY) {
+
+    alarmMessage = "ANC VISIT TODAY!";
+
+    alarmDetails =
+      formatDate(ancDay, ancMonth, ancYear);
+  }
+
+
+  // --------------------------------------------------
+  // ANC visit tomorrow
+  // --------------------------------------------------
+
+  else if (activeAlarm == ANC_TOMORROW) {
+
+    alarmMessage = "ANC VISIT TOMORROW";
+
+    alarmDetails =
+      formatDate(ancDay, ancMonth, ancYear);
+  }
+
+
+  // Display alarm information
+  printLCDLine(0, "*** MOMCARE ALERT **");
+  printLCDLine(1, alarmMessage);
+  printLCDLine(2, alarmDetails);
+  printLCDLine(3, "Press OK to stop");
+
+
+  // Print alarm information to Serial Monitor
+  Serial.println("================================");
+
+  Serial.println("ALARM ACTIVATED");
+
+  Serial.println(alarmMessage);
+  Serial.println(alarmDetails);
+
+  Serial.println("================================");
+
+
+  // Play voice for ANC reminders
+  if (activeAlarm == ANC_TODAY ||
+      activeAlarm == ANC_TOMORROW ||
+      VOICE_FOR_MEDICINE) {
+
+    startVoicePlayback();
+  }
+}
+
+
+// ======================================================
+// 23. STOP THE ACTIVE ALARM
+// ======================================================
+
+void stopAlarm() {
+
+  activeAlarm = NO_ALARM;
+
+  digitalWrite(BUZZER_PIN, LOW);
+  digitalWrite(LED_PIN, LOW);
+  digitalWrite(VOICE_PIN, LOW);
+
+  voicePulseActive = false;
+
+  refreshDisplay = true;
+
+  Serial.println("Alarm stopped");
+}
+
+
+// ======================================================
+// 24. CONTROL THE ACTIVE ALARM
+// ======================================================
+
+void updateAlarm() {
+
+  unsigned long elapsedTime =
+    millis() - alarmStartTime;
+
+
+  // Stop alarm when OK button is pressed
+  if (buttonPressed[2]) {
+
+    Serial.println("Alarm dismissed by user");
+
+    stopAlarm();
+
+    return;
+  }
+
+
+  // Automatically stop after 2 minutes
+  if (elapsedTime >= ALARM_DURATION) {
+
+    Serial.println("Alarm timeout");
+
+    stopAlarm();
+
+    return;
+  }
+
+
+  // Blink LED and buzzer every 300ms
+  bool outputState;
+
+  if ((elapsedTime / 300) % 2 == 0) {
+    outputState = HIGH;
+  } else {
+    outputState = LOW;
+  }
+
+  digitalWrite(LED_PIN, outputState);
+  digitalWrite(BUZZER_PIN, outputState);
+
+
+  // Repeat recorded voice for ANC reminders
+  if (activeAlarm == ANC_TODAY ||
+      activeAlarm == ANC_TOMORROW ||
+      VOICE_FOR_MEDICINE) {
+
+    if (millis() - lastVoiceTime >= VOICE_INTERVAL) {
+
+      startVoicePlayback();
+    }
+  }
+}
+
+
+// ======================================================
+// 25. CHECK SETTINGS MENU TYPE
+// ======================================================
+
+bool isDateMenu() {
+
+  return currentMenu == SET_CLOCK_DATE ||
+         currentMenu == SET_ANC_DATE;
+}
+
+
+// ======================================================
+// 26. LOAD CURRENT SETTINGS MENU VALUES
+// ======================================================
+
+void loadMenuValues() {
+
+  DateTime now = rtc.now();
+
+  currentField = 0;
+
+
+  // Date menus have three fields.
+  // Time menus have two fields.
+
+  if (isDateMenu()) {
+    totalFields = 3;
+  } else {
+    totalFields = 2;
+  }
+
+
+  switch (currentMenu) {
+
+    // Set current clock time
+    case SET_CLOCK_TIME:
+
+      editingValues[0] = now.hour();
+      editingValues[1] = now.minute();
+
+      break;
+
+
+    // Set current clock date
+    case SET_CLOCK_DATE:
+
+      editingValues[0] = now.day();
+      editingValues[1] = now.month();
+
+      editingValues[2] =
+        constrain((int)now.year(), 2026, 2060);
+
+      break;
+
+
+    // Set medicine schedules
+    case SET_MEDICINE_1:
+    case SET_MEDICINE_2:
+    case SET_MEDICINE_3: {
+
+      int medicineIndex =
+        currentMenu - SET_MEDICINE_1;
+
+      editingValues[0] =
+        medicineHour[medicineIndex];
+
+      editingValues[1] =
+        medicineMinute[medicineIndex];
+
+      break;
+    }
+
+
+    // Set ANC visit date
+    case SET_ANC_DATE:
+
+      editingValues[0] = ancDay;
+      editingValues[1] = ancMonth;
+      editingValues[2] = ancYear;
+
+      break;
+  }
+}
+
+
+// ======================================================
+// 27. DISPLAY SETTINGS MENU
+// ======================================================
+
+void displaySettingsMenu() {
+
+  printLCDLine(0, menuTitles[currentMenu]);
+
+  String valueLine = "";
+
+  for (int i = 0; i < totalFields; i++) {
+
+    // Mark the currently selected field
+    if (i == currentField) {
+      valueLine += ">";
+    } else {
+      valueLine += " ";
+    }
+
+    valueLine += twoDigits(editingValues[i]);
+    valueLine += " ";
+  }
+
+  printLCDLine(1, valueLine);
+
+
+  const char* dateFields[] = {
+    "Day",
+    "Month",
+    "Year"
+  };
+
+  const char* timeFields[] = {
+    "Hour",
+    "Minute"
+  };
+
+  String fieldName;
+
+  if (isDateMenu()) {
+
+    fieldName = dateFields[currentField];
+
+  } else {
+
+    fieldName = timeFields[currentField];
+  }
+
+  printLCDLine(2, "Editing: " + fieldName);
+
+  printLCDLine(3, "UP:+ OK:Next M:Skip");
+}
+
+
+// ======================================================
+// 28. MOVE TO THE NEXT MENU
+// ======================================================
+
+void moveToNextMenu() {
+
+  currentMenu++;
+
+
+  // Return to home after the last menu
+  if (currentMenu > SET_ANC_DATE) {
+
+    currentMenu = HOME_SCREEN;
+
+  } else {
+
+    loadMenuValues();
+  }
+
+  refreshDisplay = true;
+}
+
+
+// ======================================================
+// 29. INCREASE THE SELECTED VALUE
+// ======================================================
+
+void increaseSelectedValue() {
+
+  int minimumValue = 0;
+  int maximumValue = 59;
+
+
+  // --------------------------------------------------
+  // Date settings
+  // --------------------------------------------------
+
+  if (isDateMenu()) {
+
+    minimumValue = 1;
+
+    // Day
+    if (currentField == 0) {
+
+      maximumValue = getDaysInMonth(
+        editingValues[2],
+        editingValues[1]
+      );
+    }
+
+    // Month
+    else if (currentField == 1) {
+
+      maximumValue = 12;
+    }
+
+    // Year
+    else if (currentField == 2) {
+
+      minimumValue = 2026;
+      maximumValue = 2060;
+    }
+  }
+
+
+  // --------------------------------------------------
+  // Time settings
+  // --------------------------------------------------
+
+  else {
+
+    // Hour
+    if (currentField == 0) {
+
+      maximumValue = 23;
+
+    } else {
+
+      // Minute
+      maximumValue = 59;
+    }
+  }
+
+
+  // Increase selected value
+  editingValues[currentField]++;
+
+
+  // Return to minimum after maximum
+  if (editingValues[currentField] > maximumValue) {
+
+    editingValues[currentField] = minimumValue;
+  }
+
+
+  // Prevent invalid dates such as 31 February
+  if (isDateMenu()) {
+
+    int maximumDays = getDaysInMonth(
+      editingValues[2],
+      editingValues[1]
+    );
+
+    if (editingValues[0] > maximumDays) {
+
+      editingValues[0] = maximumDays;
+    }
+  }
+}
+
+
+// ======================================================
+// 30. SAVE CURRENT MENU SETTINGS
+// ======================================================
+
+void saveCurrentMenu() {
+
+  DateTime now = rtc.now();
+
+  bool success = true;
+
+
+  switch (currentMenu) {
+
+    // ------------------------------------------------
+    // Save clock time
+    // ------------------------------------------------
+
+    case SET_CLOCK_TIME:
+
+      rtc.adjust(
+        DateTime(
+          now.year(),
+          now.month(),
+          now.day(),
+          editingValues[0],
+          editingValues[1],
+          0
+        )
+      );
+
+      break;
+
+
+    // ------------------------------------------------
+    // Save clock date
+    // ------------------------------------------------
+
+    case SET_CLOCK_DATE:
+
+      rtc.adjust(
+        DateTime(
+          editingValues[2],
+          editingValues[1],
+          editingValues[0],
+          now.hour(),
+          now.minute(),
+          now.second()
+        )
+      );
+
+      break;
+
+
+    // ------------------------------------------------
+    // Save medicine schedule
+    // ------------------------------------------------
+
+    case SET_MEDICINE_1:
+    case SET_MEDICINE_2:
+    case SET_MEDICINE_3: {
+
+      int medicineIndex =
+        currentMenu - SET_MEDICINE_1;
+
+      medicineHour[medicineIndex] =
+        editingValues[0];
+
+      medicineMinute[medicineIndex] =
+        editingValues[1];
+
+      success = saveSettings();
+
+      break;
+    }
+
+
+    // ------------------------------------------------
+    // Save ANC visit date
+    // ------------------------------------------------
+
+    case SET_ANC_DATE:
+
+      ancDay = editingValues[0];
+      ancMonth = editingValues[1];
+      ancYear = editingValues[2];
+
+      success = saveSettings();
+
+      break;
+  }
+
+
+  if (success) {
+
+    Serial.print("Saved: ");
+    Serial.println(menuTitles[currentMenu]);
+
+  } else {
+
+    Serial.println("FLASH SAVE FAILED");
+
+    printLCDLine(0, "Flash save failed");
+    printLCDLine(1, "Settings not saved");
+    printLCDLine(2, "");
+    printLCDLine(3, "");
+
+    delay(1200);
+  }
+}
+
+
+// ======================================================
+// 31. HANDLE SETTINGS BUTTONS
+// ======================================================
+
+void handleSettingsMenu() {
+
+  // MODE: Skip current menu
+  if (buttonPressed[0]) {
+
+    moveToNextMenu();
+
+    return;
+  }
+
+
+  // UP: Increase selected value
+  if (buttonPressed[1]) {
+
+    increaseSelectedValue();
+
+    refreshDisplay = true;
+  }
+
+
+  // OK: Move to next field
+  if (buttonPressed[2]) {
+
+    currentField++;
+
+
+    // Save after editing the final field
+    if (currentField >= totalFields) {
+
+      saveCurrentMenu();
+
+      moveToNextMenu();
+
+    } else {
+
+      refreshDisplay = true;
+    }
+  }
+}
+
+
+// ======================================================
+// 32. INITIALIZE HARDWARE PINS
+// ======================================================
+
+void initializePins() {
+
+  // Configure push buttons
+  pinMode(MODE_BUTTON, INPUT_PULLUP);
+  pinMode(UP_BUTTON, INPUT_PULLUP);
+  pinMode(OK_BUTTON, INPUT_PULLUP);
+
+
+  // Configure output devices
+  pinMode(BUZZER_PIN, OUTPUT);
+  pinMode(LED_PIN, OUTPUT);
+  pinMode(VOICE_PIN, OUTPUT);
+
+
+  // Turn off all output devices initially
+  digitalWrite(BUZZER_PIN, LOW);
+  digitalWrite(LED_PIN, LOW);
+  digitalWrite(VOICE_PIN, LOW);
+}
+
+
+// ======================================================
+// 33. INITIALIZE LCD
+// ======================================================
+
+void initializeLCD() {
+
+  int lcdStatus = lcd.begin(20, 4);
+
+  if (lcdStatus != 0) {
+
+    Serial.print("LCD initialization failed: ");
+    Serial.println(lcdStatus);
+
+    while (true) {
+      delay(1000);
+    }
+  }
+
+  lcd.backlight();
+  lcd.clear();
+
+  printLCDLine(0, "  MomCare Reminder");
+  printLCDLine(1, "System Starting...");
+  printLCDLine(2, "Initializing...");
+  printLCDLine(3, "Please wait");
+
+  Serial.println("LCD initialized successfully");
+}
+
+
+// ======================================================
+// 34. INITIALIZE DS3231 RTC
+// ======================================================
+
+void initializeRTC() {
+
+  if (!rtc.begin()) {
+
+    Serial.println("DS3231 RTC not found");
+
+    printLCDLine(0, "RTC ERROR!");
+    printLCDLine(1, "DS3231 Not Found");
+    printLCDLine(2, "Check SDA and SCL");
+    printLCDLine(3, "");
+
+    while (true) {
+      delay(1000);
+    }
+  }
+
+
+  // Set RTC time if backup power was lost
+  if (rtc.lostPower()) {
+
+    rtc.adjust(
+      DateTime(F(__DATE__), F(__TIME__))
+    );
+
+    Serial.println("RTC time initialized");
+    Serial.println("Please verify date and time");
+  }
+
+  Serial.println("DS3231 initialized successfully");
+}
+
+
+// ======================================================
+// 35. STARTUP NOTIFICATION
+// ======================================================
+
+void startupNotification() {
+
+  digitalWrite(BUZZER_PIN, HIGH);
+  digitalWrite(LED_PIN, HIGH);
+
+  delay(200);
+
+  digitalWrite(BUZZER_PIN, LOW);
+  digitalWrite(LED_PIN, LOW);
+}
+
+
+// ======================================================
+// 36. SETUP FUNCTION
+// ======================================================
+
+void setup() {
+
+  // Start Serial Monitor
+  Serial.begin(115200);
+
+  Serial.println("================================");
+  Serial.println("      MomCare Reminder");
+  Serial.println("      System Starting");
+  Serial.println("================================");
+
+
+  // Initialize hardware
+  initializePins();
+
+
+  // Start shared I2C communication
+  Wire.begin(SDA_PIN, SCL_PIN);
+  Wire.setClock(100000);
+
+  delay(1000);
+
+
+  // Initialize display and RTC
+  initializeLCD();
+  initializeRTC();
+
+
+  // Load previously saved schedules
+  loadSettings();
+
+
+  // Play startup notification
+  startupNotification();
+
+
+  // Show the home screen
+  displayHomeScreen(rtc.now());
+
+  Serial.println("MomCare Reminder System Ready");
+}
+
+
+// ======================================================
+// 37. MAIN LOOP
+// ======================================================
+
+void loop() {
+
+  // Step 1: Read push buttons
+  readButtons();
+
+
+  // Step 2: Update voice trigger pulse
+  updateVoicePlayback();
+
+
+  // Step 3: Read current date and time
+  DateTime now = rtc.now();
+
+
+  // Step 4: Print information to Serial Monitor
+  displaySerialMonitor(now);
+
+
+  // Step 5: Check medicine and ANC schedules
+  checkScheduledAlarms(now);
+
+
+  // Step 6: Handle active alarm
+  if (activeAlarm != NO_ALARM) {
+
+    updateAlarm();
+
+    delay(5);
+
+    return;
+  }
+
+
+  // Step 7: Start pending alarms
+  if (hasPendingAlarm()) {
+
+    startNextAlarm();
+
+    delay(5);
+
+    return;
+  }
+
+
+  // Step 8: Handle home screen buttons
+  if (currentMenu == HOME_SCREEN) {
+
+    // MODE button opens settings
+    if (buttonPressed[0]) {
+
+      currentMenu = SET_CLOCK_TIME;
+
+      loadMenuValues();
+
+      refreshDisplay = true;
+    }
+
+  } else {
+
+    // Handle settings menu buttons
+    handleSettingsMenu();
+  }
+
+
+  // Step 9: Update LCD home screen
+  if (currentMenu == HOME_SCREEN) {
+
+    if (refreshDisplay ||
+        millis() - lastDisplayUpdate >= 500) {
+
+      displayHomeScreen(now);
+
+      lastDisplayUpdate = millis();
+
+      refreshDisplay = false;
+    }
+  }
+
+
+  // Step 10: Update LCD settings screen
+  else {
+
+    if (refreshDisplay) {
+
+      displaySettingsMenu();
+
+      refreshDisplay = false;
+    }
+  }
+
+  delay(5);
+}

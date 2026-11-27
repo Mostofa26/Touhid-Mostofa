@@ -1,0 +1,10 @@
+<resources>
+    <string name="app_name">MomCare Reminder</string>
+    <string name="app_tagline">Smart Medicine &amp; Pregnancy Care Reminder</string>
+    <string name="google_sign_in_cta">Google দিয়ে সাইন ইন করুন</string>
+    <string name="empty_medicines_bn">এখনো কোনো ওষুধের সময়সূচি যোগ করা হয়নি।</string>
+    <string name="empty_device_bn">কোনো ডিভাইস সংযুক্ত নেই।</string>
+    <string name="empty_history_bn">এখনো কোনো ওষুধ গ্রহণের ইতিহাস পাওয়া যায়নি।</string>
+    <string name="empty_anc_bn">এখনো কোনো এএনসি (ANC) তথ্য যোগ করা হয়নি।</string>
+    <string name="empty_notifications_bn">এখনো কোনো নোটিফিকেশন পাওয়া যায়নি।</string>
+</resources>

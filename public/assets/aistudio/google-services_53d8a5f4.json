@@ -1,0 +1,40 @@
+{
+  "project_info": {
+    "project_number": "775110000960",
+    "firebase_url": "https://momcare-reminder-default-rtdb.firebaseio.com",
+    "project_id": "momcare-reminder",
+    "storage_bucket": "momcare-reminder.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:775110000960:android:13129a493e81abd5ac3aa5",
+        "android_client_info": {
+          "package_name": "com.state.momcare"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "775110000960-0jj9h0aa3qp6d9cismbo9lrjk4in2735.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDG_ZOiBBinK34iL8_DT9h-_pKptAb4G_k"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "775110000960-0jj9h0aa3qp6d9cismbo9lrjk4in2735.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
